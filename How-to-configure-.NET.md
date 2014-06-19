@@ -3,131 +3,135 @@ This directive uses HTTP headers to ask your server to paginate its response. Yo
 ## ServiceStack Example
 Here is an example of how to talk with angular-paginate-anything using the [Service Stack](https://servicestack.net/) 3.x framework.
 
-    using System;
-    using System.Collections;
-    using System.Collections.Generic;
-    using System.Globalization;
-    using System.Linq;
-    using System.Net;
-    using System.Text.RegularExpressions;
-    using ServiceStack.Common.Extensions;
-    using ServiceStack.Common.Web;
-    using ServiceStack.ServiceInterface;
+```C#
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Net;
+using System.Text.RegularExpressions;
+using ServiceStack.Common.Extensions;
+using ServiceStack.Common.Web;
+using ServiceStack.ServiceInterface;
 
-    namespace MyNameSpace
+namespace MyNameSpace
+{
+    public static class PaginationExtensions
     {
-        public static class PaginationExtensions
-        {
-            public delegate IEnumerable GetResultsFunc(int skip, int limit);
-            private static Regex rangeHeaderRegex = new Regex(@"(?<from>\d+)-(?<to>\d*)", RegexOptions.Compiled);
+        public delegate IEnumerable GetResultsFunc(int skip, int limit);
+        private static Regex rangeHeaderRegex = new Regex(@"(?<from>\d+)-(?<to>\d*)", RegexOptions.Compiled);
 
-            public static HttpResult Paginate(this Service service, Func<int> totalCountFunc, GetResultsFunc getResultsFunc)
+        public static HttpResult Paginate(this Service service, Func<int> totalCountFunc, GetResultsFunc getResultsFunc)
+        {
+            return service.Paginate(totalCountFunc, getResultsFunc, 1000);
+        }
+
+        public static HttpResult Paginate(this Service service, Func<int> totalCountFunc, GetResultsFunc getResultsFunc,
+            int maxResults)
+        {
+            var httpResult = new HttpResult
             {
-                return service.Paginate(totalCountFunc, getResultsFunc, 1000);
+                StatusCode = HttpStatusCode.OK,
+                Headers =
+                {
+                    {"Range-Unit", "items"},
+                    {HttpHeaders.AcceptRanges, "items"}
+                }
+            };
+
+            var totalItems = totalCountFunc();
+
+            var requestedFrom = 0;
+            var requestedTo = totalItems - 1;
+
+            var rangeUnitHeader = service.RequestContext.GetHeader("Range-Unit") ?? string.Empty;
+            var rangeHeader = service.RequestContext.GetHeader(HttpHeaders.Range) ?? string.Empty;
+
+            if (StringComparer.Ordinal.Compare(rangeUnitHeader, "items") == 0)
+            {
+                var rangeHeaderMatch = rangeHeaderRegex.Match(rangeHeader);
+                requestedFrom = !string.IsNullOrWhiteSpace(rangeHeaderMatch.Groups["from"].Value)
+                    ? int.Parse(rangeHeaderMatch.Groups["from"].Value)
+                    : 0;
+
+                requestedTo = !string.IsNullOrWhiteSpace(rangeHeaderMatch.Groups["to"].Value)
+                    ? int.Parse(rangeHeaderMatch.Groups["to"].Value)
+                    : int.MaxValue;
             }
 
-            public static HttpResult Paginate(this Service service, Func<int> totalCountFunc, GetResultsFunc getResultsFunc,
-                int maxResults)
+            if (requestedFrom < 0 || requestedTo < 0 || //reject negative ranges
+                requestedFrom > requestedTo || requestedFrom >= totalItems)
             {
-                var httpResult = new HttpResult
-                {
-                    StatusCode = HttpStatusCode.OK,
-                    Headers =
-                    {
-                        {"Range-Unit", "items"},
-                        {HttpHeaders.AcceptRanges, "items"}
-                    }
-                };
-
-                var totalItems = totalCountFunc();
-
-                var requestedFrom = 0;
-                var requestedTo = totalItems - 1;
-
-                var rangeUnitHeader = service.RequestContext.GetHeader("Range-Unit") ?? string.Empty;
-                var rangeHeader = service.RequestContext.GetHeader(HttpHeaders.Range) ?? string.Empty;
-
-                if (StringComparer.Ordinal.Compare(rangeUnitHeader, "items") == 0)
-                {
-                    var rangeHeaderMatch = rangeHeaderRegex.Match(rangeHeader);
-                    requestedFrom = !string.IsNullOrWhiteSpace(rangeHeaderMatch.Groups["from"].Value)
-                        ? int.Parse(rangeHeaderMatch.Groups["from"].Value)
-                        : 0;
-
-                    requestedTo = !string.IsNullOrWhiteSpace(rangeHeaderMatch.Groups["to"].Value)
-                        ? int.Parse(rangeHeaderMatch.Groups["to"].Value)
-                        : int.MaxValue;
-                }
-
-                if (requestedFrom < 0 || requestedTo < 0 || //reject negative ranges
-                    requestedFrom > requestedTo || requestedFrom >= totalItems)
-                {
-                    httpResult.StatusCode = HttpStatusCode.RequestedRangeNotSatisfiable;
-                    httpResult.Headers["Content-Range"] = string.Format("*/{0}", totalItems);
-
-                    return httpResult;
-                }
-
-                var availableSkip = new[] {requestedTo, totalItems - 1, requestedFrom + maxResults - 1}.Min();
-                httpResult.Headers["Content-Range"] = string.Format("{0}-{1}/{2}", requestedFrom, availableSkip,
-                    totalItems < int.MaxValue ? totalItems.ToString(NumberFormatInfo.InvariantInfo) : "*");
-
-                var availableLimit = availableSkip - requestedFrom + 1;
-                if (availableLimit < totalItems)
-                    httpResult.StatusCode = HttpStatusCode.PartialContent;
-
-                // get results
-                httpResult.Response = getResultsFunc(requestedFrom, availableLimit);
-
-                // generate content relation links / LINK header
-                var links = new List<string>();
-                var requestedLimit = requestedTo - requestedFrom + 1;
-
-                if (availableSkip < totalItems - 1)
-                {
-                    links.Add(string.Format("<{0}>; rel=\"next\"; items=\"{1}-{2}\"",
-                        service.RequestContext.AbsoluteUri, availableSkip + 1, availableSkip + requestedLimit));
-
-                    if (totalItems < int.MaxValue)
-                    {
-                        links.Add(string.Format("<{0}>; rel=\"last\"; items=\"{1}-{2}\"",
-                            service.RequestContext.AbsoluteUri, ((totalItems - 1)/availableLimit)*availableLimit,
-                            (((totalItems - 1)/availableLimit)*availableLimit) + requestedLimit - 1));
-                    }
-                }
-
-                if (requestedFrom > 0)
-                {
-                    var previousFrom = new[] {0, requestedFrom - new[] {requestedLimit, maxResults}.Min()}.Max();
-
-                    links.Add(string.Format("<{0}>; rel=\"prev\"; items=\"{1}-{2}\"",
-                        service.RequestContext.AbsoluteUri, previousFrom, previousFrom + requestedLimit));
-
-                    links.Add(string.Format("<{0}>; rel=\"first\"; items=\"0-{1}\"",
-                        service.RequestContext.AbsoluteUri, requestedLimit - 1));
-                }
-
-                if (links.Any())
-                    httpResult.Headers["Link"] = links.Join(", ");
+                httpResult.StatusCode = HttpStatusCode.RequestedRangeNotSatisfiable;
+                httpResult.Headers["Content-Range"] = string.Format("*/{0}", totalItems);
 
                 return httpResult;
             }
+
+            var availableSkip = new[] {requestedTo, totalItems - 1, requestedFrom + maxResults - 1}.Min();
+            httpResult.Headers["Content-Range"] = string.Format("{0}-{1}/{2}", requestedFrom, availableSkip,
+                totalItems < int.MaxValue ? totalItems.ToString(NumberFormatInfo.InvariantInfo) : "*");
+
+            var availableLimit = availableSkip - requestedFrom + 1;
+            if (availableLimit < totalItems)
+                httpResult.StatusCode = HttpStatusCode.PartialContent;
+
+            // get results
+            httpResult.Response = getResultsFunc(requestedFrom, availableLimit);
+
+            // generate content relation links / LINK header
+            var links = new List<string>();
+            var requestedLimit = requestedTo - requestedFrom + 1;
+
+            if (availableSkip < totalItems - 1)
+            {
+                links.Add(string.Format("<{0}>; rel=\"next\"; items=\"{1}-{2}\"",
+                    service.RequestContext.AbsoluteUri, availableSkip + 1, availableSkip + requestedLimit));
+
+                if (totalItems < int.MaxValue)
+                {
+                    links.Add(string.Format("<{0}>; rel=\"last\"; items=\"{1}-{2}\"",
+                        service.RequestContext.AbsoluteUri, ((totalItems - 1)/availableLimit)*availableLimit,
+                        (((totalItems - 1)/availableLimit)*availableLimit) + requestedLimit - 1));
+                }
+            }
+
+            if (requestedFrom > 0)
+            {
+                var previousFrom = new[] {0, requestedFrom - new[] {requestedLimit, maxResults}.Min()}.Max();
+
+                links.Add(string.Format("<{0}>; rel=\"prev\"; items=\"{1}-{2}\"",
+                    service.RequestContext.AbsoluteUri, previousFrom, previousFrom + requestedLimit));
+
+                links.Add(string.Format("<{0}>; rel=\"first\"; items=\"0-{1}\"",
+                    service.RequestContext.AbsoluteUri, requestedLimit - 1));
+            }
+
+            if (links.Any())
+                httpResult.Headers["Link"] = links.Join(", ");
+
+            return httpResult;
         }
     }
+}
+```
 
 You can use this extension method like this:
 
-    public class ToDoService : Service
+```C#
+public class ToDoService : Service
+{
+    public object Get(FindToDos request)
     {
-        public object Get(FindToDos request)
-        {
-            var results = .....
+        var results = .....
 
-            return this.Paginate(
-                () => results.Count(),
-                (skip, limit) => results.Skip(skip).Take(limit)
-                );
-        }
+        return this.Paginate(
+            () => results.Count(),
+            (skip, limit) => results.Skip(skip).Take(limit)
+            );
     }
+}
+```
 
 This example is inspired by [Clean Pagination](https://github.com/begriffs/clean_pagination)

@@ -43,7 +43,7 @@ namespace MyNameSpace
             var totalItems = totalCountFunc();
 
             var requestedFrom = 0;
-            var requestedTo = totalItems - 1;
+            var requestedTo = double.PositiveInfinity;
 
             var rangeUnitHeader = service.RequestContext.GetHeader("Range-Unit") ?? string.Empty;
             var rangeHeader = service.RequestContext.GetHeader(HttpHeaders.Range) ?? string.Empty;
@@ -57,11 +57,12 @@ namespace MyNameSpace
 
                 requestedTo = !string.IsNullOrWhiteSpace(rangeHeaderMatch.Groups["to"].Value)
                     ? int.Parse(rangeHeaderMatch.Groups["to"].Value)
-                    : int.MaxValue;
+                    : double.PositiveInfinity;
             }
 
             if (requestedFrom < 0 || requestedTo < 0 || //reject negative ranges
-                requestedFrom > requestedTo || requestedFrom >= totalItems)
+                requestedFrom > requestedTo ||
+                (requestedFrom > 0 && requestedFrom >= totalItems))
             {
                 httpResult.StatusCode = HttpStatusCode.RequestedRangeNotSatisfiable;
                 httpResult.Headers["Content-Range"] = string.Format("*/{0}", totalItems);
@@ -70,15 +71,23 @@ namespace MyNameSpace
             }
 
             var availableSkip = new[] {requestedTo, totalItems - 1, requestedFrom + maxResults - 1}.Min();
+            var availableLimit = availableSkip - requestedFrom + 1;
+
+            if (Math.Abs(availableLimit) < 1)
+            {
+                httpResult.Headers["Content-Range"] = "*/0";
+                httpResult.StatusCode = HttpStatusCode.NoContent;
+                return httpResult;
+            }
+
             httpResult.Headers["Content-Range"] = string.Format("{0}-{1}/{2}", requestedFrom, availableSkip,
                 totalItems < int.MaxValue ? totalItems.ToString(NumberFormatInfo.InvariantInfo) : "*");
 
-            var availableLimit = availableSkip - requestedFrom + 1;
             if (availableLimit < totalItems)
                 httpResult.StatusCode = HttpStatusCode.PartialContent;
 
             // get results
-            httpResult.Response = getResultsFunc(requestedFrom, availableLimit);
+            httpResult.Response = getResultsFunc(requestedFrom, Convert.ToInt32(availableLimit));
 
             // generate content relation links / LINK header
             var links = new List<string>();
@@ -87,13 +96,14 @@ namespace MyNameSpace
             if (availableSkip < totalItems - 1)
             {
                 links.Add(string.Format("<{0}>; rel=\"next\"; items=\"{1}-{2}\"",
-                    service.RequestContext.AbsoluteUri, availableSkip + 1, availableSkip + requestedLimit));
+                    service.RequestContext.AbsoluteUri, availableSkip + 1,
+                    SuppressInfinity(availableSkip + requestedLimit)));
 
                 if (totalItems < int.MaxValue)
                 {
                     links.Add(string.Format("<{0}>; rel=\"last\"; items=\"{1}-{2}\"",
                         service.RequestContext.AbsoluteUri, ((totalItems - 1)/availableLimit)*availableLimit,
-                        (((totalItems - 1)/availableLimit)*availableLimit) + requestedLimit - 1));
+                        SuppressInfinity((((totalItems - 1)/availableLimit)*availableLimit) + requestedLimit - 1)));
                 }
             }
 
@@ -102,16 +112,24 @@ namespace MyNameSpace
                 var previousFrom = new[] {0, requestedFrom - new[] {requestedLimit, maxResults}.Min()}.Max();
 
                 links.Add(string.Format("<{0}>; rel=\"prev\"; items=\"{1}-{2}\"",
-                    service.RequestContext.AbsoluteUri, previousFrom, previousFrom + requestedLimit));
+                    service.RequestContext.AbsoluteUri, previousFrom,
+                    SuppressInfinity(previousFrom + requestedLimit - 1)));
 
                 links.Add(string.Format("<{0}>; rel=\"first\"; items=\"0-{1}\"",
-                    service.RequestContext.AbsoluteUri, requestedLimit - 1));
+                    service.RequestContext.AbsoluteUri, SuppressInfinity(requestedLimit - 1)));
             }
 
             if (links.Any())
                 httpResult.Headers["Link"] = links.Join(", ");
 
             return httpResult;
+        }
+
+        private static string SuppressInfinity(double number)
+        {
+            return double.IsPositiveInfinity(number)
+                ? string.Empty
+                : Convert.ToInt32(number).ToString(NumberFormatInfo.InvariantInfo);
         }
     }
 }

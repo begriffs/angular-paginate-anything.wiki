@@ -65,7 +65,7 @@ namespace MyNameSpace
                 (requestedFrom > 0 && requestedFrom >= totalItems))
             {
                 httpResult.StatusCode = HttpStatusCode.RequestedRangeNotSatisfiable;
-                httpResult.Headers["Content-Range"] = string.Format("*/{0}", totalItems);
+                httpResult.Headers["Content-Range"] = string.Format("items */{0}", totalItems);
 
                 return httpResult;
             }
@@ -75,12 +75,12 @@ namespace MyNameSpace
 
             if (Math.Abs(availableLimit) < 1)
             {
-                httpResult.Headers["Content-Range"] = "*/0";
+                httpResult.Headers["Content-Range"] = "items */0";
                 httpResult.StatusCode = HttpStatusCode.NoContent;
                 return httpResult;
             }
 
-            httpResult.Headers["Content-Range"] = string.Format("{0}-{1}/{2}", requestedFrom, availableSkip,
+            httpResult.Headers["Content-Range"] = string.Format("items {0}-{1}/{2}", requestedFrom, availableSkip,
                 totalItems < int.MaxValue ? totalItems.ToString(NumberFormatInfo.InvariantInfo) : "*");
 
             if (availableLimit < totalItems)

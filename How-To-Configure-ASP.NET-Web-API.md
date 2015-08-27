@@ -151,7 +151,7 @@ And finally, to tie it all together, you can use the extension method above in t
 public IHttpActionResult GetSomeData([FromUri] PagingModel pagingModel)
 {
 	var data = GetData(pagingModel);	
-	return this.PagedPartialContent(data, pagingModel.From, pagingModel.To, pagingModel.TotalRecordCount);
+	return this.PagedPartialContent(data, pagingModel.From, pagingModel.To, data.totalCount);
 }
 ```
 
